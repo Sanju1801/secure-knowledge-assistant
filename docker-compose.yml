@@ -1,0 +1,24 @@
+services:
+  knowledge-api:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "8000:8000"
+    volumes:
+      - knowledge-data:/app/data/runtime
+      - model-cache:/app/models
+    environment:
+      DATABASE_PATH: /app/data/runtime/knowledge.db
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 120s
+    restart: unless-stopped
+
+volumes:
+  knowledge-data:
+  model-cache:
