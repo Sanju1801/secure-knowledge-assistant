@@ -273,19 +273,6 @@ and `RERANK_MODEL` to `cross-encoder/ms-marco-MiniLM-L-6-v2` in `.env`.
 | `API_KEY_HASHES_JSON already contains keys` | Add `--force` to replace them. Old keys stop working. |
 | Docker: `unexpected end of JSON input` | See "Run with Docker" above to remove and rebuild the image. |
 
-## Suggested 4–5 minute recording
-
-1. **0:00–0:40** — problem, document metadata, and architecture diagram.
-2. **0:40–1:30** — show that `.env` holds only key hashes, and the SQL ACL boundary.
-3. **1:30–2:30** — ask the leave and meal-allowance questions with the `general`, `hr`,
-   and `finance` keys to demonstrate team scoping and generic not-found behavior.
-4. **2:30–3:20** — call all three tools from Claude/MCP and show that tool schemas
-   contain no team field.
-5. **3:20–4:10** — ask an unsupported question and show `I don't know.`, then inspect
-   audit rows without exposing credentials or content.
-6. **4:10–4:50** — run tests/evaluation and summarize the report.
-
-Blur or avoid showing raw keys on screen.
 
 ## Production notes
 
