@@ -48,58 +48,134 @@ synthesize/refuse`. The relevance gate (`secure_knowledge/relevance.py`) is shar
 questions. Keeping authorization inside `KnowledgeStore` prevents a prompt or agent
 decision from bypassing access control.
 
+## Quick start (local, Windows PowerShell)
+
+Requirements: Python 3.11 or newer. Run everything from the project folder.
+
+```powershell
+# 1. Create the environment and install the project with test tools
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+
+# 2. Create your settings file (it is git-ignored, so it never gets committed)
+Copy-Item .env.example .env
+
+# 3. Generate one API key per team (see "API keys for different people" below)
+.\.venv\Scripts\python.exe scripts\generate_api_keys.py
+
+# 4. Load the documents into the local database
+.\.venv\Scripts\ingest-knowledge
+
+# 5. Start the API
+.\.venv\Scripts\uvicorn secure_knowledge.api:app --port 8000
+```
+
+Then open `http://localhost:8000/docs` (the root URL redirects there) and check
+`http://localhost:8000/health`.
+
+The server reads `.env` only when it starts. Restart it after changing keys or
+settings, and re-run `ingest-knowledge` after changing documents.
+
+## API keys for different people
+
+Every request is authenticated with a key. The server stores only a SHA-256 hash of each
+key and looks up the team from that hash. Nothing the user types can change the team.
+
+`scripts/generate_api_keys.py` creates three random keys, prints them **once**, and writes
+only their hashes to `.env`:
+
+| Key printed as | Represents | Can read |
+|---|---|---|
+| `general` | Any employee | The 5 company-wide documents |
+| `hr` | HR team member | The company-wide documents plus the 3 HR documents |
+| `finance` | Finance team member | The company-wide documents plus the 3 Finance documents |
+
+Rules for the keys:
+
+- Copy the three raw keys into a password manager straight away. They cannot be
+  recovered, because only hashes are stored.
+- Never commit them or paste them into chat or screenshots. `.env` is git-ignored and
+  contains only hashes.
+- To replace the keys (for example after one leaks), run
+  `.\.venv\Scripts\python.exe scripts\generate_api_keys.py --force`, then restart the
+  server. All previously issued keys stop working.
+- The script refuses to overwrite existing keys without `--force`.
+
+### Try it in Swagger
+
+1. Open `http://localhost:8000/docs` and click **Authorize**.
+2. Paste the raw key only. Do not type `Bearer`; Swagger adds it. Click **Authorize**
+   inside the dialog, then **Close**. The padlock next to `POST /ask` should now be closed.
+3. Open `POST /ask`, click **Try it out**, edit the question, and click **Execute**.
+4. To act as someone else, click **Authorize**, then **Logout**, and paste another key.
+
+### Try it from the command line
+
+```powershell
+$headers = @{ Authorization = "Bearer <paste-a-raw-key>" }
+Invoke-RestMethod -Method Post http://localhost:8000/ask -Headers $headers `
+  -ContentType "application/json" `
+  -Body '{"question":"How many days of annual leave do employees get?"}'
+```
+
+### What each person should see
+
+Use these to demonstrate that access depends on the key and not on the question.
+
+| Question | `general` key | `hr` key | `finance` key |
+|---|---|---|---|
+| How many days of annual leave do employees get? | `I don't know.` | Answer (24 days), cited to Leave Policy | `I don't know.` |
+| What is the salary range for Band C? | `I don't know.` | Answer from Salary Bands | `I don't know.` |
+| What is the daily meal allowance for international travel? | `I don't know.` | `I don't know.` | Answer (60 USD), cited to Expense Policy |
+| What are the office hours? | Answer | Answer | Answer |
+| What is the company's policy on pets? | `I don't know.` | `I don't know.` | `I don't know.` |
+
+A document the key cannot see gets exactly the same `I don't know.` as one that does not
+exist, so the answer never reveals that a restricted document exists. A request with a
+missing or wrong key returns HTTP 401.
+
+Known limitation: retrieval is word-based, so a question can occasionally return a loosely
+related section instead of `I don't know.` For example, asking "Who must approve a
+7,500 USD purchase?" with a non-finance key returns the Employee Handbook's learning
+budget section, because the Budget Approval document is hidden from that key. It never
+returns content the key is not allowed to see. Real embeddings (the optional `[ml]`
+backend) would reduce these cases.
+
 ## Run with Docker
 
 Requirements: Docker with Compose and internet access while building the image.
 
-1. Copy `.env.example` to `.env`.
-2. Create your own opaque API key outside the repository. Hash it without displaying
-   the key:
-
-   ```bash
-   python -c "import getpass,hashlib; print(hashlib.sha256(getpass.getpass().encode()).hexdigest())"
-   ```
-
-3. Put only the resulting hash and its team (`general`, `hr`, or `finance`) in
-   `API_KEY_HASHES_JSON`. Multiple hashes may be configured.
-4. Start the service:
-
-   ```bash
-   docker compose up --build
-   ```
-
-OpenAPI is available at `http://localhost:8000/docs`. Check
-`http://localhost:8000/health`, then try the same HR question with two keys: the
-`general` key gets `I don't know.` and the `hr` key gets a cited answer.
-
-```bash
-curl -X POST http://localhost:8000/ask \
-  -H "Authorization: Bearer <your-key>" \
-  -H "Content-Type: application/json" \
-  -d '{"question":"How many days of annual leave do employees get?"}'
+```powershell
+Copy-Item .env.example .env
+.\.venv\Scripts\python.exe scripts\generate_api_keys.py   # or any Python 3; stdlib only
+docker compose up --build
 ```
 
-## Run locally (without Docker)
+The container ingests the documents on start. Check `http://localhost:8000/health`, then
+use the keys exactly as in the sections above.
 
-PowerShell, from the project folder. `scripts/generate_api_keys.py` creates one key per
-team, prints the raw keys once, and writes only their hashes to `.env`.
+If you generate or replace keys while the container is already running, apply them with:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-python scripts\generate_api_keys.py      # skip if .env already has API_KEY_HASHES_JSON
-.\.venv\Scripts\ingest-knowledge
-.\.venv\Scripts\uvicorn secure_knowledge.api:app --port 8000
+docker compose up -d --force-recreate
+```
+
+If Docker reports `unable to get image ... unexpected end of JSON input`, the local image
+metadata is corrupted. Remove the image and rebuild:
+
+```powershell
+docker image rm c2-knowledge-api
+docker compose up --build
 ```
 
 ## MCP / Claude Desktop
 
-Install the project in a Python 3.11 environment, ingest once (see above), and
-configure Claude Desktop to launch the stdio server.
+Install the project and ingest the documents first (steps 1 and 4 of the quick start),
+then configure Claude Desktop to launch the stdio server. Use one person's key per entry.
 
-Example Claude Desktop entry (replace paths and use an employee-owned credential;
-Claude Desktop does not read this project's `.env`, so the hash map and database
-path are passed explicitly):
+Claude Desktop does not read this project's `.env`, so the key, hash map, and database
+path are passed explicitly. `<employee-key>` is that person's raw key. The hash map is the
+value of `API_KEY_HASHES_JSON` from your `.env`, with the quotes escaped.
 
 ```json
 {
@@ -108,13 +184,16 @@ path are passed explicitly):
       "command": "C:\\absolute\\path\\.venv\\Scripts\\knowledge-mcp.exe",
       "env": {
         "KNOWLEDGE_API_KEY": "<employee-key>",
-        "API_KEY_HASHES_JSON": "{\"<sha256-hash>\":\"hr\"}",
+        "API_KEY_HASHES_JSON": "{\"<sha256-hash-1>\":\"general\",\"<sha256-hash-2>\":\"hr\",\"<sha256-hash-3>\":\"finance\"}",
         "DATABASE_PATH": "C:\\absolute\\path\\data\\runtime\\knowledge.db"
       }
     }
   }
 }
 ```
+
+Restart Claude Desktop after editing the file. To act as a different person, change
+`KNOWLEDGE_API_KEY` and restart.
 
 The three tools are:
 
@@ -148,24 +227,26 @@ status: current
 
 Headings become independently retrievable sections. Long sections are split without
 losing their document, heading, team, date, or version metadata. Re-run
-`ingest-knowledge` after changing documents.
+`ingest-knowledge` after changing documents. Documents marked as superseded by a newer
+version are skipped.
 
-## Local development and evaluation
+## Tests and evaluation
 
-```bash
-python -m venv .venv
-.venv/Scripts/pip install -e ".[dev]"
-.venv/Scripts/ingest-knowledge
-.venv/Scripts/pytest
-.venv/Scripts/ruff check .
-.venv/Scripts/evaluate-knowledge
+```powershell
+.\.venv\Scripts\pytest
+.\.venv\Scripts\ruff check .
+.\.venv\Scripts\evaluate-knowledge
+.\.venv\Scripts\evaluate-knowledge --dataset eval\heldout.json
 ```
 
+The tests cover team filtering, citations, refusals, real API-key rejection, the MCP
+tools, and the key generator.
+
 Evaluation reads `data/documents/test_questions_all.md` when present, otherwise it
-uses `eval/heldout.json`, and writes `evaluation/report.md`. Retrieval accuracy is
-reported as Hit@5 and the stricter Hit@1 (the top result is correct). Answer accuracy
-requires the expected outcome, terms, and citation. Run
-`evaluate-knowledge --dataset eval\heldout.json` for the held-out set.
+uses `eval/heldout.json`, and writes `evaluation/report.md` (or
+`evaluation/<dataset>-report.md` with `--dataset`). Retrieval accuracy is reported as
+Hit@5 and the stricter Hit@1 (the top result is correct). Answer accuracy requires the
+expected outcome, terms, and citation.
 
 | Dataset | Questions | Hit@5 | Hit@1 | Answer accuracy |
 |---|---:|---:|---:|---:|
@@ -174,24 +255,37 @@ requires the expected outcome, terms, and citation. Run
 
 The held-out figure is the more honest estimate. Its misses are cases where a broad
 handbook section outranks the specific policy section, which better embeddings would
-fix (see `[ml]` extra below).
-The committed report uses deterministic `hashing` embeddings and `lexical` reranking
-so CI can reproduce it without model downloads. To evaluate the optional neural
-backend, install `.[ml]`, then set `EMBEDDING_MODEL` to
-`sentence-transformers/all-MiniLM-L6-v2` and `RERANK_MODEL` to
-`cross-encoder/ms-marco-MiniLM-L-6-v2`.
+fix.
+
+The committed reports use deterministic `hashing` embeddings and `lexical` reranking so
+they can be reproduced without model downloads. To evaluate the optional neural backend,
+install `.[ml]`, then set `EMBEDDING_MODEL` to `sentence-transformers/all-MiniLM-L6-v2`
+and `RERANK_MODEL` to `cross-encoder/ms-marco-MiniLM-L-6-v2` in `.env`.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `401 Invalid credentials` | The request carried no key or a wrong one. In Swagger, click **Authorize**, paste the raw key without `Bearer`, and confirm the padlock is closed. Keys are the raw values printed by the script, not the hashes in `.env`. |
+| Every question returns `I don't know.` | Check that you ran `ingest-knowledge`, and that you are using the key for the team that owns the document (see the table above). |
+| Changed `.env` but nothing changed | Restart the server (or recreate the container). Settings are read at start. |
+| `Missing .env` from the key script | Run `Copy-Item .env.example .env` first. |
+| `API_KEY_HASHES_JSON already contains keys` | Add `--force` to replace them. Old keys stop working. |
+| Docker: `unexpected end of JSON input` | See "Run with Docker" above to remove and rebuild the image. |
 
 ## Suggested 4–5 minute recording
 
 1. **0:00–0:40** — problem, document metadata, and architecture diagram.
-2. **0:40–1:30** — show API-key hash mapping and the SQL ACL boundary.
-3. **1:30–2:30** — run a general answer with citations, then the same finance lookup
-   as general and finance to demonstrate generic not-found behavior.
+2. **0:40–1:30** — show that `.env` holds only key hashes, and the SQL ACL boundary.
+3. **1:30–2:30** — ask the leave and meal-allowance questions with the `general`, `hr`,
+   and `finance` keys to demonstrate team scoping and generic not-found behavior.
 4. **2:30–3:20** — call all three tools from Claude/MCP and show that tool schemas
    contain no team field.
 5. **3:20–4:10** — ask an unsupported question and show `I don't know.`, then inspect
    audit rows without exposing credentials or content.
 6. **4:10–4:50** — run tests/evaluation and summarize the report.
+
+Blur or avoid showing raw keys on screen.
 
 ## Production notes
 
